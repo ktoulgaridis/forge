@@ -36,10 +36,32 @@ worker resolves it from the trigger otherwise, and stops `BLOCKED` if it cannot.
 
 ## 2. Check the MCP servers are connected
 
+{{#TRIAGE_MCP_FLAT}}
 The worker needs {{TRIAGE_MCP_SERVERS}} from **this session** — it cannot connect a server
 itself. List your connected MCP servers; if one is missing or unauthenticated, stop and
 ask the engineer to connect it before you launch. Do not call an environment-switching
 tool on them: it moves the region for every client of the server.
+{{/TRIAGE_MCP_FLAT}}
+{{#TRIAGE_MCP_REGIONAL}}
+The worker uses MCP servers from **this session** — it cannot connect a server itself.
+One server per region serves the same tools:
+{{TRIAGE_MCP_BY_REGION}}. List your connected MCP servers (a missing or unauthenticated
+one is not connected). It needs:
+
+{{#TRIAGE_MCP_HAS_SHARED}}
+- **Always** — {{TRIAGE_MCP_SHARED}} (region-independent).
+{{/TRIAGE_MCP_HAS_SHARED}}
+- **One region** (the trigger or the engineer names it, §1) — that region's server. A
+  region no regional server above serves is a question for the engineer.
+- **The trigger spans regions** (it names more than one) — every regional server.
+- **Region unknown before launch** — at least one regional server. The worker resolves
+  the region at `intake`; if it needs a region's server this session lacks, it ends
+  `BLOCKED` naming that server, and you ask the engineer to connect it.
+
+If a server it needs is missing, stop and ask the engineer to connect it before you
+launch. Do not call an environment-switching tool on them: it moves the region for every
+client of the server — connect the region's own server instead.
+{{/TRIAGE_MCP_REGIONAL}}
 
 ## 3. Launch one triager (in place, read-only)
 
