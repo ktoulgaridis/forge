@@ -38,6 +38,14 @@ Resolve the region from the trigger itself: an alert label, the deployment's kno
 region, the customer org the ticket names, or `REGION:`. **Never** from a telemetry
 MCP's active environment. If the
 region cannot be resolved, end `BLOCKED` with the question.
+{{#TRIAGE_MCP_REGIONAL}}
+
+Each region has its own server with the same tools:
+{{TRIAGE_MCP_BY_REGION}}. Query a region only through its own server. If the region
+you resolved — or a further region the trigger spans — needs a server that is not
+connected in your session, end `BLOCKED` naming that server; never answer for one
+region from another region's server.
+{{/TRIAGE_MCP_REGIONAL}}
 
 ## 4. The rules
 

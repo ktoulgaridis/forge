@@ -324,6 +324,7 @@ def graph_catalog(cfg: dict, verbs: dict) -> list[dict]:
                 f"{where}.allow grants fan-out tool(s) {fan} — a worker cannot spawn, "
                 f"dispatch or load a verb (ADR 0019 §4)")
         mcp = mcp_server_map(g.get("mcp_servers", {}), where)
+        mcp_regions = mcp_server_regions(g.get("mcp_servers", {}), where, canon)
         # `deny`: exact MCP tool names (mcp__<server>__<tool>) the worker may never call,
         # on either target (CC disallowedTools; opencode `<server>_<tool>: deny`, last).
         # The org names them — forge knows no server's tools, so it adds none (e.g. a
@@ -479,6 +480,7 @@ def graph_catalog(cfg: dict, verbs: dict) -> list[dict]:
             "name": gname, "launch": launch, "tools": tools, "isolation": isolation,
             "verb": canon, "verb_name": verbs[canon], "agent": agent,
             "allow": list(allow), "deny": list(deny), "mcp_servers": mcp, "code": code,
+            "mcp_regions": mcp_regions,
             "max_total_steps": g.get("max_total_steps"), "result": g.get("result"),
             "model": g.get("model"), "effort": g.get("effort"),
             "entry": entry, "nodes": nodes,
@@ -523,9 +525,10 @@ def mcp_server_map(v, where: str) -> dict:
                 f"{hw} is a single name {names!r} — ambiguous: the hosts name a server "
                 f"differently, so give each explicitly ({{claude-code: <name>, opencode: "
                 f"<name>}}), writing it twice when it truly is the same on both")
-        unknown = sorted(set(names) - set(MCP_TARGETS))
+        unknown = sorted(set(names) - set(MCP_TARGETS) - {"region"})
         require(not unknown, f"{hw}: unknown target key(s) {unknown} "
-                             f"(valid: {list(MCP_TARGETS)})")
+                             f"(valid: {list(MCP_TARGETS)}, plus the optional `region`)")
+        names = {t: n for t, n in names.items() if t != "region"}
         require(names, f"{hw} names no target — give claude-code: and/or opencode:")
         for t, n in names.items():
             require(isinstance(n, str) and n and not re.search(r"\s", n) and "__" not in n,
@@ -533,6 +536,33 @@ def mcp_server_map(v, where: str) -> dict:
                     f"`__` (Claude Code splits mcp__<server>__<tool> on it)")
         out[h] = dict(names)
     return out
+
+
+# A server's optional `region:` (triage only): an org running one MCP server per region
+# (same tools, one server per geo) lists them all so the worker's allow/deny cover every
+# one, and the /triage connection gate asks only for the region the trigger needs.
+_MCP_REGION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def mcp_server_regions(v: dict, where: str, verb: str) -> dict:
+    """{handle: region} for the servers that declare `region:` (validated). A server
+    without one is region-independent. A region set needs two distinct regions — one
+    region is no choice, so its server is simply required (drop `region:`)."""
+    regions = {h: per["region"] for h, per in v.items() if "region" in per}
+    if not regions:
+        return {}
+    require(verb == "triage",
+            f"{where}.mcp_servers: `region` is read only by the triage verb's connection "
+            f"check — drop it from a graph that does not bind `triage`")
+    for h, r in regions.items():
+        require(isinstance(r, str) and _MCP_REGION_RE.match(r),
+                f"{where}.mcp_servers.{h}.region must be a non-empty name of "
+                f"[A-Za-z0-9._-] (got {r!r})")
+    require(len(set(regions.values())) >= 2,
+            f"{where}.mcp_servers: `region` declares at least two distinct regions "
+            f"(got {sorted(set(regions.values()))}) — a single-region server is simply "
+            f"required, so drop `region:` from it")
+    return regions
 
 
 def graph_for_target(g: dict, target: str) -> dict:
@@ -638,15 +668,32 @@ def triage_scalars(graphs: list[dict]) -> dict:
     """What the /triage verb skill needs of its worker (empty when none is declared —
     the verb then does not emit at all)."""
     t = verb_worker(graphs, "triage")
+    regions = (t.get("mcp_regions") or {}) if t else {}
+    names = dict(zip(t["mcp_by_target"], t["mcp_servers"])) if t else {}
     return {
         "TRIAGE_AGENT": t["agent"] if t else "",
         "TRIAGE_MCP_SERVERS": ", ".join(f"`{m}`" for m in t["mcp_servers"]) if t else "",
+        # The region-aware gate (TRIAGE_MCP_REGIONAL): the region-independent servers,
+        # and each regional server with its region, in mcp_servers order.
+        "TRIAGE_MCP_SHARED": ", ".join(f"`{names[h]}`" for h in names if h not in regions),
+        "TRIAGE_MCP_BY_REGION": ", ".join(f"`{names[h]}` (region `{regions[h]}`)"
+                                          for h in names if h in regions),
         "TRIAGE_MAX_STEPS": str(t["max_total_steps"]) if t else "",
         "TRIAGE_LOOP_CAPS": "; ".join(f"`{n}` at most {node['max_visits']} visits"
                                       for n, node in t["nodes"].items()
                                       if "max_visits" in node) if t else "",
         "TRIAGE_RESULT_LINE": (t.get("result") or RESULT_LINE) if t else "",
     }
+
+
+def triage_conditionals(graphs: list[dict]) -> dict:
+    """Which connection gate the /triage verb renders: all servers (no server declares a
+    region — the gate as it always was) or the region-aware one."""
+    t = verb_worker(graphs, "triage")
+    regions = (t.get("mcp_regions") or {}) if t else {}
+    return {"TRIAGE_MCP_FLAT": not regions, "TRIAGE_MCP_REGIONAL": bool(regions),
+            "TRIAGE_MCP_HAS_SHARED": bool(t) and any(h not in regions
+                                                     for h in t["mcp_by_target"])}
 
 
 def readme_layout(graphs: list[dict], supp_enabled: bool, verbs: dict,
@@ -1150,7 +1197,8 @@ def build_bindings(cfg: dict, target: str = "claude-code") -> dict:
                          "SUPP_REVIEWER_ENABLED": supp_enabled,
                          "TRIAGE_ENABLED": verb_worker(graphs, "triage") is not None,
                          "CODE_GATE_ENABLED": bool(gate),
-                         "TRIAGE_CODE_READ": bool(triage_shell)},
+                         "TRIAGE_CODE_READ": bool(triage_shell),
+                         **triage_conditionals(graphs)},
         # The validated catalog (not rendered directly; the per-graph render loop binds it).
         "graphs": graphs,
         "verbs": verbs,
@@ -1431,6 +1479,7 @@ def build_bindings_opencode(cfg: dict) -> dict:
                          "CODE_GATE_ENABLED": False,  # the gate is a Claude Code hook
                          "OC_SHELL_GUARD_ENABLED": bool(shell_guard),
                          "TRIAGE_CODE_READ": b["conditionals"]["TRIAGE_CODE_READ"],
+                         **triage_conditionals(b["graphs"]),
                          "HAS_CONSTITUTION_ADRS": b["conditionals"]["HAS_CONSTITUTION_ADRS"],
                          "NO_CONSTITUTION_ADRS": b["conditionals"]["NO_CONSTITUTION_ADRS"],
                          "OC_BREW": brew is not None, "OC_NO_BREW": brew is None,

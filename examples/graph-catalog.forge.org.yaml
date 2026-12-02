@@ -144,6 +144,16 @@ graphs:
   #                 key>`; a ~/.claude.json / .mcp.json server is its own key.
   #   opencode    — the server's key in the user's opencode config `mcp` block.
   # A target the server has no name for refuses to emit (its reads would all be denied).
+  # OPTIONAL per server, triage only: `region: <name>` ([A-Za-z0-9._-]). An org that runs one
+  # server per region (same tools, one per geo) lists every regional server — so allow/deny
+  # cover them all — and tags each with its region, e.g.
+  #   metrics-us: { claude-code: plugin_metrics_us, opencode: metrics-us, region: us }
+  #   metrics-eu: { claude-code: plugin_metrics_eu, opencode: metrics-eu, region: eu }
+  # A server without `region:` is region-independent. With none, /triage requires every
+  # server connected; with any, it requires the region-independent ones plus the trigger's
+  # region's server (every regional one when it spans regions; at least one when the region
+  # is unknown before launch — the worker ends BLOCKED naming a server it lacks). Regions
+  # must be at least two distinct names: one region is no choice, so drop `region:`.
   triage:
     agent: triager
     verb: triage
